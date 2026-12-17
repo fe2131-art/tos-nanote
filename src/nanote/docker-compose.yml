@@ -1,0 +1,113 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Nanote: lightweight self-hosted note-taking app
+    # (Nuxt 4, filesystem-based storage, Markdown +
+    # checklists). Packaged unmodified from the official
+    # omarmir/nanote Docker Hub image, version-pinned to
+    # the 1.0.0 tag for amd64 and arm64 (verified from
+    # the Docker Hub tag API 2026-12-17; manifest digest
+    # sha256:a83f0e320b77c60030c), not latest. Nanote is
+    # AGPL-3.0 licensed (see upstream-LICENSE.txt).
+    # One container, one published port: only the web UI
+    # (3000 inside the container) is published, at
+    # <NAS>:19456. No external database: notes are plain
+    # Markdown files, uploads are files, and settings
+    # live under /nanote in the TOS data folder (see
+    # below). Login is protected by a single password
+    # (SECRET_KEY), generated randomly on first start
+    # by the entrypoint wrapper below and stored in
+    # /nanote/config/.secret_key (mode 600); read that
+    # file to log in. The upstream default password
+    # 'nanote' is never used. Keep it on a trusted LAN
+    # and never expose it to the internet (see the
+    # .lang, disclosed in all 26 languages).
+    image: omarmir/nanote:1.0.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # /nanote holds the notes (notes/), the uploaded
+    # attachments (uploads/) and the app config
+    # (config/), including the generated SECRET_KEY file
+    # (.secret_key, see the entrypoint below). Mounting
+    # the TOS data folder keeps notes, uploads and the
+    # key across restarts and upgrades. An empty data
+    # folder is safe: the entrypoint wrapper creates
+    # the three subfolders on first start, and the app
+    # creates its files inside them.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/nanote
+    # Web UI only (3000 inside the container) at
+    # <NAS>:19456. This is the only published port.
+    ports:
+      - "19456:3000"
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - NOTES_PATH=/nanote/notes
+      - UPLOAD_PATH=/nanote/uploads
+      - CONFIG_PATH=/nanote/config
+      - no_proxy=127.0.0.1,localhost
+    # user: "1000:1000" is DELIBERATE (V1 remediation).
+    # The upstream Dockerfile sets no USER (the image
+    # runs as root by default), so the compose pins the
+    # non-root uid 1000 (the node image's own node user
+    # is uid 1000). The app needs no root-only
+    # operation: port 3000 is unprivileged and all
+    # writes go to /nanote, which the TOS data folder
+    # provides. No privileged mode, host networking or
+    # device access is needed. This non-root user is
+    # disclosed in the .lang in all 26 languages and
+    # in the submission Remarks. (Live boot check must
+    # still confirm the app starts and writes as uid
+    # 1000: the image WORKDIR /src is root-owned, so
+    # the check must prove the server never writes
+    # outside /nanote.)
+    user: "1000:1000"
+    # Nanote uses SECRET_KEY as the login password and
+    # falls back to the publicly documented default
+    # "nanote" when it is unset (upstream README), so
+    # a fixed key must never be shipped: this
+    # entrypoint wrapper (same idiom as 2fauth and
+    # wealth-tracker) generates a random 64-hex-char
+    # key on first start, saves it as .secret_key in
+    # /nanote/config (mode 600) and reuses it on later
+    # starts; no credential is packaged. It also
+    # generates a fixed session-encryption password
+    # (.session_password, mode 600) for
+    # NUXT_SESSION_PASSWORD: upstream generates a new
+    # random one on every boot, which would invalidate
+    # all sessions on restart. Keep both files backed
+    # up: without them, existing sessions are
+    # invalidated (notes themselves are plain files
+    # and are not affected). The wrapper creates the
+    # /nanote subfolders first (the app falls back to
+    # /src -- root-owned -- when they are missing, so
+    # they must exist before the server starts) and
+    # then execs the image's own command (node
+    # .output/server/index.mjs, WORKDIR /src). The
+    # image is node:23-slim based, so /bin/sh (dash)
+    # and the tools used here exist in the image.
+    entrypoint: ["sh", "-c", "mkdir -p /nanote/notes /nanote/uploads /nanote/config /nanote/config/temp; if [ ! -s /nanote/config/.secret_key ]; then head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' > /nanote/config/.secret_key && chmod 600 /nanote/config/.secret_key; fi; if [ ! -s /nanote/config/.session_password ]; then head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' > /nanote/config/.session_password && chmod 600 /nanote/config/.session_password; fi; SECRET_KEY=$(cat /nanote/config/.secret_key) NUXT_SESSION_PASSWORD=$(cat /nanote/config/.session_password) exec node .output/server/index.mjs"]
+    # Healthcheck: the pool record says the image
+    # ships a healthcheck probing /api/health, but
+    # the upstream Dockerfile on master carries no
+    # HEALTHCHECK instruction, so the compose adds
+    # the same probe explicitly (harmless if the
+    # published image already has one: the compose
+    # value wins and the probe is identical).
+    # /api/health answers 200 once the Nuxt server
+    # is up. curl is installed in the image
+    # (Dockerfile apt-installs it). no_proxy is set
+    # above so the probe always goes directly to
+    # loopback even if a proxy is configured.
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 19456
+    protocol: http
