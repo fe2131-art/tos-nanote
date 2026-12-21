@@ -80,14 +80,26 @@ services:
     # up: without them, existing sessions are
     # invalidated (notes themselves are plain files
     # and are not affected). The wrapper creates the
-    # /nanote subfolders first (the app falls back to
-    # /src -- root-owned -- when they are missing, so
-    # they must exist before the server starts) and
-    # then execs the image's own command (node
+    # /nanote writability first (D18: the TOS data folder may be
+    # root-owned); when it is not writable the wrapper falls back
+    # to a live dir /tmp/nanote-live (readable existing data is
+    # imported once) and then execs the image's own command (node
     # .output/server/index.mjs, WORKDIR /src). The
     # image is node:23-slim based, so /bin/sh (dash)
-    # and the tools used here exist in the image.
-    entrypoint: ["sh", "-c", "mkdir -p /nanote/notes /nanote/uploads /nanote/config /nanote/config/temp; if [ ! -s /nanote/config/.secret_key ]; then head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' > /nanote/config/.secret_key && chmod 600 /nanote/config/.secret_key; fi; if [ ! -s /nanote/config/.session_password ]; then head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' > /nanote/config/.session_password && chmod 600 /nanote/config/.session_password; fi; SECRET_KEY=$(cat /nanote/config/.secret_key) NUXT_SESSION_PASSWORD=$(cat /nanote/config/.session_password) exec node .output/server/index.mjs"]
+    # and the tools used here exist in the image. D18 (2026-12-21 review):
+    # TOS may create the app data folder root-owned, so /nanote can be
+    # unwritable for uid 1000 and the old wrapper died at startup (empty
+    # SECRET_KEY, then folder.ts fell back to root-owned /src where an
+    # uncaught mkdir killed the process). The wrapper now probes
+    # writability first and, when /nanote is not writable, falls back
+    # to a live dir /tmp/nanote-live inside the container: readable
+    # existing data is imported once, root-owned secret files are
+    # rotated (the password changes), and an empty SECRET_KEY refuses
+    # to start (upstream key.ts uses `?? 'nanote'`, so empty would
+    # allow empty-password login). Data in the live dir survives
+    # container restarts but not app reinstalls (disclosed in the
+    # .lang, api_disclosure and Remarks).
+    entrypoint: ["sh", "-c", "set -e\ncd /src\n# D18: TOS may create /nanote root-owned; probe writability first.\nLIVE=/tmp/nanote-live\nNOTES=/nanote/notes; UPLOADS=/nanote/uploads; CONFIG=/nanote/config\nUSE_LIVE=0\nfor d in \"$NOTES\" \"$UPLOADS\" \"$CONFIG\" \"$CONFIG/temp\"; do\n  if [ -d \"$d\" ]; then [ -w \"$d\" ] || USE_LIVE=1\n  else mkdir -p \"$d\" 2>/dev/null || USE_LIVE=1; fi\ndone\nif [ \"$USE_LIVE\" = 0 ]; then\n  touch \"$CONFIG/.wprobe\" 2>/dev/null || USE_LIVE=1; rm -f \"$CONFIG/.wprobe\"\nfi\nif [ \"$USE_LIVE\" = 1 ]; then\n  echo \"nanote wrapper: /nanote not writable, falling back to $LIVE\"\n  mkdir -p \"$LIVE/notes\" \"$LIVE/uploads\" \"$LIVE/config\" \"$LIVE/config/temp\"\n  if [ ! -f \"$LIVE/.imported\" ]; then\n    for d in notes uploads config; do\n      if [ -d \"/nanote/$d\" ] && [ -r \"/nanote/$d\" ]; then cp -a \"/nanote/$d/.\" \"$LIVE/$d/\" 2>/dev/null || true; fi\n    done\n    chmod -R u+rwX \"$LIVE\" 2>/dev/null || true\n    # A root-owned seeded secret must not be reused: cp -a as uid 1000\n    # loses the source ownership, so check the source uid explicitly\n    # and drop the live copy (it is regenerated below).\n    for f in .secret_key .session_password; do\n      if [ -e \"/nanote/config/$f\" ] && [ \"$(stat -c %u \"/nanote/config/$f\" 2>/dev/null)\" != \"$(id -u)\" ]; then rm -f \"$LIVE/config/$f\"; fi\n    done\n    touch \"$LIVE/.imported\"\n  fi\n  NOTES=\"$LIVE/notes\"; UPLOADS=\"$LIVE/uploads\"; CONFIG=\"$LIVE/config\"\nelse\n  echo \"nanote wrapper: using /nanote (writable)\"\nfi\nfor f in .secret_key .session_password; do\n  if [ -e \"$CONFIG/$f\" ] && { [ ! -r \"$CONFIG/$f\" ] || [ ! -w \"$CONFIG/$f\" ]; }; then rm -f \"$CONFIG/$f\"; fi\ndone\nif [ ! -s \"$CONFIG/.secret_key\" ]; then head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' > \"$CONFIG/.secret_key\" && chmod 600 \"$CONFIG/.secret_key\"; fi\nif [ ! -s \"$CONFIG/.session_password\" ]; then head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' > \"$CONFIG/.session_password\" && chmod 600 \"$CONFIG/.session_password\"; fi\nSECRET_KEY=$(cat \"$CONFIG/.secret_key\")\nNUXT_SESSION_PASSWORD=$(cat \"$CONFIG/.session_password\")\nif [ -z \"$SECRET_KEY\" ]; then echo \"FATAL: empty SECRET_KEY, refusing to start\"; exit 1; fi\nif [ -z \"$NUXT_SESSION_PASSWORD\" ]; then echo \"FATAL: empty NUXT_SESSION_PASSWORD, refusing to start\"; exit 1; fi\nexport SECRET_KEY NUXT_SESSION_PASSWORD\nexport NOTES_PATH=\"$NOTES\" UPLOAD_PATH=\"$UPLOADS\" CONFIG_PATH=\"$CONFIG\"\nexport HOME=\"$CONFIG\"\nexec node .output/server/index.mjs\n"]
     # Healthcheck: the pool record says the image
     # ships a healthcheck probing /api/health, but
     # the upstream Dockerfile on master carries no
